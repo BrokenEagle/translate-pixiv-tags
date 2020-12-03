@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         Translate Pixiv Tags
+// @name         Translate Pixiv Tags (JSP)
 // @author       evazion
 // @version      20220221233046
 // @description  Translates tags on Pixiv, Nijie, NicoSeiga, Tinami, and BCY to Danbooru tags.
@@ -37,11 +37,18 @@
 // @resource     jquery_qtip_css https://cdnjs.cloudflare.com/ajax/libs/qtip2/3.0.3/jquery.qtip.min.css
 // @resource     danbooru_icon https://github.com/evazion/translate-pixiv-tags/raw/resource-20190903/resource/danbooru-icon.ico
 // @resource     settings_icon https://github.com/evazion/translate-pixiv-tags/raw/resource-20190903/resource/settings-icon.svg
+// @require      https://cdnjs.cloudflare.com/ajax/libs/localforage/1.7.3/localforage.min.js
+// @require      https://cdn.jsdelivr.net/npm/localforage-removeitems@1.4.0/dist/localforage-removeitems.min.js
+// @require      https://raw.githubusercontent.com/BrokenEagle/JavaScripts/20220212/lib/module.js
+// @require      https://raw.githubusercontent.com/BrokenEagle/JavaScripts/20220212/lib/debug.js
+// @require      https://raw.githubusercontent.com/BrokenEagle/JavaScripts/20220212/lib/load.js
+// @require      https://raw.githubusercontent.com/BrokenEagle/JavaScripts/20220212/lib/utility.js
+// @require      https://raw.githubusercontent.com/BrokenEagle/JavaScripts/20220212/lib/storage.js
 // @connect      donmai.us
 // @noframes
 // ==/UserScript==
 
-/* globals MutationSummary _ GM_jQuery_setup */
+/* globals MutationSummary _ GM_jQuery_setup JSPLib $ */
 
 "use strict";
 
@@ -160,7 +167,7 @@ const ARTIST_QTIP_SETTINGS = {
         at: "bottom center",
     },
     show: {
-        delay: 500,
+        delay: 1500,
         solo: true,
     },
     hide: {
@@ -267,7 +274,11 @@ const PROGRAM_CSS = `
 .tpt-dark .ex-translated-tag-category-0:not(#id) {
     color: #009be6 !important;
 }
-
+.ex-non-tag.inline {
+    white-space: nowrap;
+    display: inline-block;
+    margin-left: 0.5em;
+}
 .ex-artist-tag {
     white-space: nowrap;
 }
@@ -296,7 +307,22 @@ const PROGRAM_CSS = `
 .ex-banned-artist-tag a::after {
     content: " (banned)";
 }
-
+.tpt-reprocess-stub::after {
+    font-weight: bold;
+    margin-left: 0.2em;
+}
+.tpt-reprocess-unknown::after {
+    content: "?";
+    color: blue;
+}
+.tpt-reprocess-true::after {
+    content: "✔";
+    color: green;
+}
+.tpt-reprocess-false::after {
+    content: "X";
+    color: red;
+}
 #ex-qtips {
     position: fixed;
     width: 100vw;
@@ -354,6 +380,24 @@ const NETWORK_REQUEST_DICT = {
                 search: {
                     name_lower_comma: nameList.join(","),
                     is_active: true,
+                },
+                only: this.fields,
+            };
+        },
+    },
+    versions: {
+        url: "/artist_versions",
+        data_key: "artist_id",
+        data_type: "int",
+        fields: "id,artist_id,updated_at",
+        params (idList) {
+            let current_timestamp =new Date().toISOString();
+            let previous_timestamp = new Date(Date.now() - JSPLib.utility.one_year).toISOString();
+            return {
+                search: {
+                    artist_id: idList.join(","),
+                    updater_id: 23799,
+                    updated_at: previous_timestamp + '..' + current_timestamp,
                 },
                 only: this.fields,
             };
@@ -422,6 +466,7 @@ const NETWORK_REQUEST_DICT = {
             "rating",
             "source",
             "tag_string",
+            "uploader_id",
         ].join(","),
         params (tagList) {
             return {
@@ -434,6 +479,8 @@ const NETWORK_REQUEST_DICT = {
         limit: ARTIST_POST_PREVIEW_LIMIT,
     },
 };
+
+const ARTIST_REPROCESS = {};
 
 function debuglog (...args) {
     if (DEBUG) {
@@ -457,7 +504,7 @@ function noIndents (strings, ...values) {
     ));
 
     const res = new Array(values.length * 2 + 1);
-    // eslint-disable-next-line unicorn/no-for-loop
+    //// eslint-disable-next-line unicorn/no-for-loop
     for (let i = 0; i < values.length; i++) {
         res[i * 2] = compactStrings[i];
         res[i * 2 + 1] = values[i];
@@ -537,13 +584,33 @@ function checkNetworkErrors (domain, hasError) {
     return true;
 }
 
+function InvalidateWiki(key, entry) {
+    if (key.match(/^tpt-wiki-/)) {
+        return null;
+    }
+    return true;
+}
+
 function queueNetworkRequest (type, item) {
     const request = {
         type,
         item,
         promise: $.Deferred(),
     };
-    QUEUED_NETWORK_REQUESTS.push(request);
+    const storage_key = 'tpt-' + type + '-' + item;
+   JSPLib.storage.checkLocalDB(storage_key, ()=>true, JSPLib.utility.one_day)
+        .then((saved_data)=>{
+            if (saved_data) {
+                request.promise.resolve(saved_data.value);
+            } else {
+                QUEUED_NETWORK_REQUESTS.push(request);
+            }
+        });
+    request.promise.then((data)=>{
+        if (data !== null) {
+            JSPLib.storage.saveData(storage_key, {value: data, expires: JSPLib.utility.getExpires(JSPLib.utility.one_day)});
+        }
+    });
     return request.promise;
 }
 
@@ -572,7 +639,7 @@ async function getLong (url, params, requests, type) {
     const sleepHalfSecond = (resolve) => setTimeout(resolve, 500);
     const domain = new URL(url).hostname;
     if (!(checkNetworkErrors(domain, false))) {
-        requests.forEach((request) => request.promise.resolve([]));
+        requests.forEach((request) => request.promise.resolve(null));
         return;
     }
 
@@ -603,7 +670,7 @@ async function getLong (url, params, requests, type) {
                 error.status,
             );
             if (!checkNetworkErrors(domain, true)) {
-                requests.forEach((request) => request.promise.resolve([]));
+                requests.forEach((request) => request.promise.resolve(null));
                 return;
             }
             await new Promise(sleepHalfSecond);
@@ -637,6 +704,10 @@ async function getLong (url, params, requests, type) {
                 .toLowerCase()
                 .split(" ")
                 .includes(item.tag.toLowerCase());
+            break;
+        case "int":
+            // Check for exact matching results
+            includes = (data, item) => data === item;
             break;
         default:
             console.error("Unsupported type of response data");
@@ -680,7 +751,7 @@ async function translateTag (target, tagName, options) {
         return;
     }
 
-    const wikiPages = await queueNetworkRequestMemoized("wiki", normalizedTag);
+    const wikiPages = (await queueNetworkRequestMemoized("wiki", normalizedTag)) || [];
 
     let tags = [];
     if (wikiPages.length > 0) {
@@ -696,9 +767,9 @@ async function translateTag (target, tagName, options) {
     } else if (normalizedTag.match(/^[\u0020-\u0024\u0026-\u0029\u002B\u002D-\u007F]+$/)) {
         // The server is already converting the values to
         // lowercase on its end so no need to do it here
-        tags = await queueNetworkRequestMemoized("tag", normalizedTag);
+        tags = (await queueNetworkRequestMemoized("tag", normalizedTag)) || [];
         if (tags.length === 0) {
-            const aliases = await queueNetworkRequestMemoized("alias", normalizedTag);
+            const aliases = (await queueNetworkRequestMemoized("alias", normalizedTag)) || [];
             tags = aliases.map((alias) => alias.consequent_tag);
         }
         tags = tags.map((tag) => ({
@@ -750,13 +821,34 @@ function addDanbooruTags ($target, tags, options = {}) {
     if (onadded) onadded($tagsContainer, options);
 }
 
-async function translateArtistByURL (element, profileUrls, options) {
-    if (!profileUrls || profileUrls.length === 0) return;
+const INVALID_ARTIST_URLS = [
+    /twitter\.com\/search\?/,
+];
 
-    const promiseArray = (Array.isArray(profileUrls) ? profileUrls : [profileUrls])
-        .flatMap((profileUrl) => {
+function AddNetworkFeedback(element, options) {
+    const {
+        onadded = null, // ($tag, options)=>{},
+        tagPosition: {
+            insertTag = TAG_POSITIONS.afterend.insertTag,
+        } = {},
+    } = options;
+    let { classes = "" } = options;
+    let $tag = $(`<span class="ex-non-tag ${classes}">(pending)</span>`);
+    insertTag($(element), $tag);
+    return $tag
+}
+
+async function translateArtistByURL (element, profileUrls, options) {
+    profileUrls = (typeof profileUrls === 'string' ? [profileUrls] : profileUrls);
+    profileUrls = (Array.isArray(profileUrls) ? profileUrls : []);
+    profileUrls = profileUrls.filter((url) => !INVALID_ARTIST_URLS.some((regex) => url.match(regex)));
+    if (profileUrls.length === 0) return;
+
+    const translatedUrls = []
+    const promiseArray = profileUrls.flatMap((profileUrl) => {
             const req1 = queueNetworkRequestMemoized("url", normalizeProfileURL(profileUrl));
             const translatedUrl = translateProfileURL(profileUrl);
+            translatedUrls.push(translatedUrl);
             if (translatedUrl !== profileUrl) {
                 const req2 = queueNetworkRequestMemoized("url", normalizeProfileURL(translatedUrl));
                 return [req1, req2];
@@ -764,26 +856,33 @@ async function translateArtistByURL (element, profileUrls, options) {
             return req1;
         });
 
-    const artistUrls = (await Promise.all(promiseArray)).flat();
+    const $tag = AddNetworkFeedback(element, options);
+    const artistUrls = (await Promise.all(promiseArray)).filter((item) => (item !== null)).flat();
     const artists = artistUrls.map((artistUrl) => artistUrl.artist);
     if (artists.length === 0) {
-        debuglog(`No artist at "${profileUrls}", rule "${options.ruleName}"`);
+        debuglog(`No artist at "${profileUrls.join(',')}", rule "${options.ruleName}"`);
+        $tag.html('( <a class="tpt-reset-url-link" style="color: red;">none</a> )');
+        $tag.data('profileUrl', profileUrls);
+        $tag.data('translatedUrl', translatedUrls);
         return;
     }
-
+    $tag.remove();
     artists.forEach((artist) => addDanbooruArtist($(element), artist, options));
 }
 
 async function translateArtistByName (element, artistName, options) {
     if (!artistName) return;
 
-    const artists = await queueNetworkRequestMemoized("artist", artistName.replace(/ /g, "_"));
+    const $tag = AddNetworkFeedback(element, options);
+    const artists = (await queueNetworkRequestMemoized("artist", artistName.replace(/ /g, "_"))) || [];
 
     if (artists.length === 0) {
         debuglog(`No artist "${artistName}", rule "${options.ruleName}"`);
+        $tag.html('( <a class="tpt-reset-name-link" style="color: red;">none</a> )');
+        $tag.data('artistName', artistName);
         return;
     }
-
+    $tag.remove();
     artists.forEach((artist) => addDanbooruArtist($(element), artist, options));
 }
 
@@ -825,6 +924,7 @@ function addDanbooruArtist ($target, artist, options = {}) {
                 <a href="${BOORU}/artists/${artist.id}" target="_blank">
                     ${artist.escapedName}
                 </a>
+                <span class="tpt-reprocess-stub"></span>
             </div>`);
     }
     const $tag = renderedArtists[artist.id].clone().prop("className", classes);
@@ -832,6 +932,12 @@ function addDanbooruArtist ($target, artist, options = {}) {
     $tag.find("a").qtip(qtipSettings);
 
     if (onadded) onadded($tag, options);
+
+    JSPLib.storage.checkLocalDB('reprocess-artist-' + artist.id, ()=>true, JSPLib.utility.one_year).then((data)=>{
+        let reprocess_class = (data === null ? "tpt-reprocess-unknown" : "tpt-reprocess-" + data.data);
+        $tag.find(".tpt-reprocess-stub").addClass(reprocess_class);
+        ARTIST_REPROCESS[artist.id] = data;
+    });
 }
 
 function attachShadow ($target, $content, css) {
@@ -967,6 +1073,17 @@ const ARTIST_TOOLTIP_CSS = `
 
     ul.other-names li {
         display: inline-block;
+    }
+
+    .last-edited {
+        color: blue;
+        margin-left: 5px;
+    }
+    ul.other-names {
+        margin-top: 5px;
+        line-height: 24px;
+        padding: 0px;
+        max-height: 48px;
     }
 
     ul.other-names li a {
@@ -1243,16 +1360,37 @@ const ARTIST_TOOLTIP_CSS = `
     .settings-icon path {
         fill: #888;
     }
+
+    .tpt-post-upload::before {
+        content: "";
+        display: inline-block;
+        background-image: url(data:image/svg+xml,%3C%3Fxml%20version%3D%221.0%22%20encoding%3D%22iso-8859-1%22%3F%3E%0D%0A%3Csvg%20version%3D%221.1%22%20id%3D%22Capa_1%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20xmlns%3Axlink%3D%22http%3A%2F%2Fwww.w3.org%2F1999%2Fxlink%22%20x%3D%220px%22%20y%3D%220px%22%0D%0A%09%20width%3D%2215%22%20height%3D%2215%22%20viewBox%3D%220%200%2053.867%2053.867%22%20style%3D%22enable-background%3Anew%200%200%2053.867%2053.867%3B%22%20xml%3Aspace%3D%22preserve%22%3E%0D%0A%3Cpolygon%20style%3D%22fill%3A%23EFCE4A%3B%22%20points%3D%2226.934%2C1.318%2035.256%2C18.182%2053.867%2C20.887%2040.4%2C34.013%2043.579%2C52.549%2026.934%2C43.798%20%0D%0A%0910.288%2C52.549%2013.467%2C34.013%200%2C20.887%2018.611%2C18.182%20%22%2F%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3Cg%3E%0D%0A%3C%2Fg%3E%0D%0A%3C%2Fsvg%3E);
+        background-repeat: no-repeat;
+        background-size: 1em;
+        width: 1em;
+        height: 1em;
+        padding-right: 0.5em;
+    }
+
 `;
 
 async function buildArtistTooltipContent (artist) {
     const waitPosts = queueNetworkRequestMemoized("post", { tag: artist.name, page: 1 });
     const waitTags = queueNetworkRequestMemoized("tag", artist.name);
+    const waitVersions = queueNetworkRequestMemoized("versions", artist.id);
     // Process the queue immediately
     intervalNetworkHandler();
 
-    const [[tag = { post_count: 0 }], posts = []] = await Promise.all([waitTags, waitPosts]);
+    const [[tag = { post_count: 0 }], posts = [], versions = []] = await Promise.all([waitTags, waitPosts, waitVersions]);
 
+    if (!ARTIST_REPROCESS[artist.id] || !ARTIST_REPROCESS[artist.id].data) {
+        if (versions.length > 0) {
+            let expires = new Date(versions[0].updated_at).getTime() + JSPLib.utility.one_year;
+            JSPLib.storage.saveData('reprocess-artist-' + artist.id, {data: true, expires});
+        } else {
+            JSPLib.storage.saveData('reprocess-artist-' + artist.id, {data: false, expires: JSPLib.utility.getExpires(JSPLib.utility.one_day)});
+        }
+    }
 
     const otherNames = artist.other_names
         .filter(String)
@@ -1268,6 +1406,7 @@ async function buildArtistTooltipContent (artist) {
         ))
         .join("");
 
+    const lastEdited = versions.length === 0 ? "N/A" : new Date(versions[0].updated_at).toISOString().split('T')[0];
     const status = SHOW_DELETED ? "status%3Aany" : "-status%3Adeleted";
     const nextBtnClass = tag.post_count <= ARTIST_POST_PREVIEW_LIMIT ? "disabled" : "";
     const $content = $(noIndents`
@@ -1280,6 +1419,8 @@ async function buildArtistTooltipContent (artist) {
                     ${_.escape(artist.prettyName)}
                 </a>
                 <span class="post-count">${tag.post_count}</span>
+                <span class="last-edited"><a href="#" data-artist-id="${artist.id}">[Last edited: ${lastEdited}]</a></span>
+                <span class="tpt-prebooru" style="margin-left: 1em;">( <a style="color: purple;" href="http://127.0.0.1:5000/boorus?search[danbooru_id]=${artist.id}" target="_blank">Prebooru</a> )</span>
 
                 <ul class="other-names scrollable" part="other-names">
                     ${otherNames}
@@ -1316,6 +1457,14 @@ async function buildArtistTooltipContent (artist) {
     $content.find(".post-list").append(posts.map(buildPostPreview));
     $content.find(".settings-icon").click(showSettings);
     $content.find(".btn").click(loadNextPage);
+    $content.find('.last-edited a').on('click.tpt', (event)=>{
+        let artist_id = $(event.currentTarget).data('artist-id');
+        console.log(artist_id);
+        event.preventDefault();
+        if (confirm("Set expiration for a year from now?")) {
+            JSPLib.storage.saveData('reprocess-artist-' + artist_id, {data: true, expires: JSPLib.utility.getExpires(JSPLib.utility.one_year)});
+        }
+    });
     return $content;
 }
 
@@ -1414,6 +1563,7 @@ function buildPostPreview (post) {
         ? `${formatBytes(post.file_size)} (${post.image_width}x${post.image_height})`
         : "";
 
+    const uploader_addon = (post.uploader_id === 23799 ? 'class="tpt-post-upload"' : "");
     const $preview = $(noIndents`
         <article itemscope
                  itemtype="http://schema.org/ImageObject"
@@ -1427,8 +1577,8 @@ function buildPostPreview (post) {
                      part="post-preview rating-${post.rating}">
             </a>
             <p>${imgSize}</p>
-            <p>${domain}, rating:${post.rating.toUpperCase()}</p>
-            <p>${timeToAgo(post.created_at)}</p>
+            <p style="letter-spacing: -0.1px;">${domain}, rating:${post.rating.toUpperCase()}</p>
+            <p ${uploader_addon}>${timeToAgo(post.created_at)}</p>
         </article>
     `);
 
@@ -2255,7 +2405,7 @@ function initializeTwitter () {
         /* In the expanded tweet and sidebar locate the artist tag under the @username */
         .r-15zivkp>div>div>div>.r-1wtj0ep>.r-1wbh5a2,
         .r-16y2uox > .r-1awozwy.r-1wtj0ep {
-            display: grid;
+            /* display: grid; */
             grid-template-columns: 1fr auto;
         }
         .r-15zivkp>div>div>div>.r-1wtj0ep .ex-artist-tag,
@@ -2263,9 +2413,14 @@ function initializeTwitter () {
             grid-column: 1/3;
             margin: 0;
         }
+        /*
         .r-15zivkp>div>div>div>.r-1wtj0ep .ex-artist-tag ~ div:last-child,
         .r-16y2uox > .r-1awozwy.r-1wtj0ep .ex-artist-tag ~ div:last-child {
             grid-area: 1/2;
+        }
+        */
+        .css-1dbjc4n .r-1awozwy .r-xoduu5 .r-18u37iz .r-dnmrzs {
+            max-width: 15em;
         }
     `);
 
@@ -2676,9 +2831,32 @@ function initialize () {
     $(document.body).addClass(`tpt-${theme}`);
     debuglog(`st ${theme} theme mode`);
 
+    $(document).on('click.tpt', '.tpt-reset-url-link', (event)=>{
+        let profileUrl = $(event.currentTarget).parent().data('profileUrl');
+        let translatedUrl = $(event.currentTarget).parent().data('translatedUrl');
+        let key = 'tpt-url-' + normalizeProfileURL(profileUrl);
+        JSPLib.storage.removeData(key);
+        console.log("Removing key:", key);
+        if (profileUrl !== translatedUrl) {
+            let key = 'tpt-url-' + normalizeProfileURL(translatedUrl);
+            JSPLib.storage.removeData(key);
+            console.log("Removing key:", key);
+        }
+        $(event.currentTarget).css('color', 'green');
+    });
     // Check for new network requests every half-second
-    setInterval(intervalNetworkHandler, 500);
+    setInterval(intervalNetworkHandler, 1000);
+    setTimeout(()=>{
+        JSPLib.storage.pruneEntries('tpt', /tpt-/, JSPLib.utility.one_day);
+    }, JSPLib.utility.one_minute);
+    //JSPLib.storage.purgeCache(/tpt-/);
 }
+
+JSPLib.debug.debug_console = true;
+JSPLib.debug.level = JSPLib.debug.INFO;
+JSPLib.debug.program_shortcut = 'tpt';
+
+JSPLib.load.exportData("TPT", {});
 
 //------------------------
 // Program execution start
