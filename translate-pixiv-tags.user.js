@@ -552,6 +552,7 @@ function translateProfileURL (profileUrl) {
         // Returning true breaks the some loop
         return translateUrl !== profileUrl;
     });
+    console.warn("#0", translateUrl);
     return translateUrl;
 }
 
@@ -597,7 +598,7 @@ function queueNetworkRequest (type, item) {
         item,
         promise: $.Deferred(),
     };
-    const storage_key = 'tpt-' + type + '-' + item;
+    const storage_key = 'tpt-' + type + '-' + (typeof item === 'object' ? $.param(item) : item);
    JSPLib.storage.checkLocalDB(storage_key, ()=>true, JSPLib.utility.one_day)
         .then((saved_data)=>{
             if (saved_data) {
@@ -984,8 +985,8 @@ function chooseBackgroundColorScheme ($element) {
     const adjustedChannels = colorChannels.map((color) => {
         const colorScale = (color - MIDDLE_LUMINOSITY) / MIDDLE_LUMINOSITY; // To range [-1..+1]
         return Math.round(
-            (Math.abs(colorScale) ** 0.7)            // "Move" value away from 0 which equal to 128
-            * Math.sign(colorScale)                  // Get original sign back
+            (Math.abs(colorScale) ** 0.7) // "Move" value away from 0 which equal to 128
+            * Math.sign(colorScale) // Get original sign back
             * MIDDLE_LUMINOSITY + MIDDLE_LUMINOSITY, // Get back to the RGB range [0..255]
         );
     });
@@ -1297,7 +1298,7 @@ const ARTIST_TOOLTIP_CSS = `
 
     div.post-list {
         display: grid;
-        grid-template-columns: repeat(3, auto);
+        grid-template-columns: repeat(4, auto);
         grid-auto-rows: max-content;
         max-height: 422px;
         margin-right: auto;
@@ -1534,10 +1535,10 @@ function buildPostPreview (post) {
     const previewFileUrl = `${BOORU}/images/download-preview.png`;
 
     let previewClass = "post-preview";
-    if (post.is_pending)           previewClass += " post-status-pending";
-    if (post.is_flagged)           previewClass += " post-status-flagged";
-    if (post.is_deleted)           previewClass += " post-status-deleted";
-    if (post.parent_id)            previewClass += " post-status-has-parent";
+    if (post.is_pending) previewClass += " post-status-pending";
+    if (post.is_flagged) previewClass += " post-status-flagged";
+    if (post.is_deleted) previewClass += " post-status-deleted";
+    if (post.parent_id) previewClass += " post-status-has-parent";
     if (post.has_visible_children) previewClass += " post-status-has-children";
     if (RATINGS[post.rating] > RATINGS[SHOW_PREVIEW_RATING]) {
         previewClass += " blur-post";
@@ -2853,7 +2854,7 @@ function initialize () {
 }
 
 JSPLib.debug.debug_console = true;
-JSPLib.debug.level = JSPLib.debug.INFO;
+JSPLib.debug.level = JSPLib.debug.VERBOSE;
 JSPLib.debug.program_shortcut = 'tpt';
 
 JSPLib.load.exportData("TPT", {});
