@@ -45,6 +45,7 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_addElement
 // @require      https://cdnjs.cloudflare.com/ajax/libs/jquery/3.2.1/jquery.min.js
+// @require      https://cdnjs.cloudflare.com/ajax/libs/jqueryui/1.14.1/jquery-ui.min.js
 // @require      https://cdnjs.cloudflare.com/ajax/libs/psl/1.9.0/psl.min.js
 // @require      https://raw.githubusercontent.com/rafaelw/mutation-summary/421110f84178aa9e4098b38df83f727e5aea3d97/src/mutation-summary.js
 // @require      https://cdn.jsdelivr.net/npm/@floating-ui/core@1.0.3/dist/floating-ui.core.umd.min.js
@@ -56,6 +57,7 @@
 // @resource     settings_icon https://github.com/evazion/translate-pixiv-tags/raw/resource-20190903/resource/settings-icon.svg
 // @resource     globe_icon https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/svgs/solid/globe.svg
 // @resource     sound_icon https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/svgs/solid/volume-high.svg
+// @resource     jquery_ui_css https://github.com/BrokenEagle/translate-pixiv-tags/raw/working/resource/jquery-ui.css
 // @connect      donmai.us
 // @connect      donmai.moe
 // @connect      raw.githubusercontent.com
@@ -67,6 +69,21 @@
 // cSpell:ignoreRegExp [-\.#]\w+
 
 /* globals MutationSummary _ GM_jQuery_setup tooltipGenerator psl */
+
+/**GLOBAL VARIABLES**/
+
+const USER_AGENT_STRING = 'Mozilla/5.0 (Windows NT 6.3; Win64; x64; rv:109.0) Gecko/20100101 Firefox/115.0';
+
+const EMPTY_ARTIST = {
+    id: null,
+    name: '(none)',
+    is_deleted: false,
+    is_banned: false,
+    other_names: [],
+    urls: [],
+};
+
+/**END**/
 
 // @ts-expect-error - it has no exports or import but types are get correctly
 /** @typedef {import("./node_modules/mutation-summary/src/mutation-summary")} */
@@ -258,8 +275,6 @@ const REQUEST_INTERVAL = 500; // in ms
 const RETRY_REQUEST_INTERVAL = 30_000; // in ms
 
 const TAG_SELECTOR = ".ex-translated-tags, .ex-artist-tag";
-
-const USER_AGENT_STRING = 'Mozilla/5.0 (Windows NT 6.3; Win64; x64; rv:109.0) Gecko/20100101 Firefox/115.0';
 
 /**
  * @typedef {object} TagPosition
@@ -2556,6 +2571,7 @@ async function translateArtistByURL (element, profileUrl, options) {
     if (artists.length === 0) {
         const urls = Array.isArray(profileUrl) ? profileUrl.join(", ") : profileUrl;
         debuglog(`No artist at "${urls}", rule "${options.ruleName}"`);
+        addDanbooruArtist($(element), EMPTY_ARTIST, options);
         return;
     }
 
@@ -2647,12 +2663,19 @@ function addDanbooruArtist ($target, rawArtist, options) {
     const $tag = renderedArtistsCache[artist.id].clone().prop("className", classes);
     if (DEBUG) $tag.attr("rulename", ruleName || "");
     insertTag($target, $tag);
-    addTooltip(
-        $tag.find("a")[0],
-        (tip) => buildArtistTooltip(artist, tip),
-    );
+    if (artist.id !== null) {
+        addTooltip(
+            $tag.find("a")[0],
+            (tip) => buildArtistTooltip(artist, tip),
+        );
+    }
 
     if (onadded) onadded($tag, options);
+
+    $tag.find('a').on('click.tpt', (event) => {
+        console.log("Click", artist, options);
+        event.preventDefault();
+    });
 }
 
 /** @type {(css:string) => CSSStyleSheet} */
@@ -5721,6 +5744,9 @@ function initialize () {
 
     // Check for new network requests every half-second
     setInterval(intervalNetworkHandler, REQUEST_INTERVAL);
+
+    const jquery_ui_css = GM_getResourceText('jquery_ui_css');
+    GM_addStyle(jquery_ui_css);
 }
 
 //------------------------
