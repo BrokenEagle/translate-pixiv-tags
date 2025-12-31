@@ -259,6 +259,8 @@ const RETRY_REQUEST_INTERVAL = 30_000; // in ms
 
 const TAG_SELECTOR = ".ex-translated-tags, .ex-artist-tag";
 
+const USER_AGENT_STRING = 'Mozilla/5.0 (Windows NT 6.3; Win64; x64; rv:109.0) Gecko/20100101 Firefox/115.0';
+
 /**
  * @typedef {object} TagPosition
  * @prop {($container: JQuery, $elem: JQuery) => void} insertTag Adds the tag  around the container
@@ -1337,6 +1339,9 @@ function getImage (imageUrl) {
             url: imageUrl,
             responseType: "blob",
             onload: ({ response }) => resolve(window.URL.createObjectURL(response)),
+            headers: {
+                'user-agent': USER_AGENT_STRING,
+            },
         });
     });
 }
@@ -1505,6 +1510,9 @@ async function makeRequest (method, url, data) {
                 method,
                 // Do not use the failed and cached first try
                 cache: i === 0,
+                beforeSend (request) {
+                    request.setRequestHeader('user-agent', USER_AGENT_STRING);
+                },
             });
             showMessage("");
             return resp;
